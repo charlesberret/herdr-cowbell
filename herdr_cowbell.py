@@ -172,23 +172,59 @@ def import_seats(seats_path: Path = SEATS_JSON) -> int:
     cb = core()
     if not seats_path.exists():
         return 0
-    data = json.loads(seats_path.read_text())
+    try:
+        data = json.loads(seats_path.read_text())
+    except (json.JSONDecodeError, OSError) as e:
+        print(f"cowbell: cannot parse seats file {seats_path}: {e}", file=sys.stderr)
+        return 0
     seats = data.get("seats", data) if isinstance(data, dict) else data
+    if not isinstance(seats, list):
+        print(f"cowbell: seats file {seats_path} holds no seat list", file=sys.stderr)
+        return 0
+    try:
+        cat = cb.load_catalog()
+    except SystemExit:
+        cat = None  # no catalog yet — the kind checks have nothing to check against
     rows = cb.load_roster()
     names = {r["name"] for r in rows}
-    added = 0
-    for s in seats:
-        if s.get("name") in names:
+    added = skipped = 0
+    for i, s in enumerate(seats):
+        if not isinstance(s, dict):
+            print(f"cowbell: seat #{i + 1} is not an object; skipped", file=sys.stderr)
+            skipped += 1
             continue
-        kind = s.get("kind") or ""
+        name = s.get("name")
+        if not isinstance(name, str) or not cb.NAME_RE.match(name):
+            print(f"cowbell: seat #{i + 1} has no usable name; skipped", file=sys.stderr)
+            skipped += 1
+            continue
+        if name in names:
+            continue
+        kind = str(s.get("kind") or "")
+        if not kind or (cat is not None and not cb.harness_by_id(cat, kind)):
+            print(f"cowbell: seat {name!r} names unknown harness {kind!r}; skipped", file=sys.stderr)
+            skipped += 1
+            continue
+        cwd = s.get("cwd") if isinstance(s.get("cwd"), str) else ""
+        place = cb.place_for(cat, cwd) if cat is not None and cwd else None
+        allow = (place or {}).get("allow_harness")
+        if allow is not None and kind not in allow:
+            print(f"cowbell: seat {name!r} uses harness {kind!r}, which its place does not allow; skipped",
+                  file=sys.stderr)
+            skipped += 1
+            continue
+        label = s.get("label") if isinstance(s.get("label"), str) and s.get("label") else name
         rows.append({
-            "name": s["name"], "cwd": s.get("cwd", ""), "harness": kind, "kind": kind,
-            "model": "", "lane": "", "session_id": s.get("session_id", ""),
-            "pane_id": s.get("pane_id"), "workspace_id": s.get("workspace_id"),
-            "label": s.get("label", s["name"]), "created": cb.now(), "source": "herdr-seats",
+            "name": name, "cwd": cwd, "harness": kind, "kind": kind,
+            "model": "", "lane": "",
+            "session_id": s.get("session_id") if isinstance(s.get("session_id"), str) else "",
+            "pane_id": s.get("pane_id") if isinstance(s.get("pane_id"), str) else None,
+            "workspace_id": s.get("workspace_id") if isinstance(s.get("workspace_id"), str) else None,
+            "label": label, "created": cb.now(), "source": "herdr-seats",
         })
-        names.add(s["name"]); added += 1
-    cb.save_roster(rows)
+        names.add(name); added += 1
+    if added:
+        cb.save_roster(rows)
     return added
 
 

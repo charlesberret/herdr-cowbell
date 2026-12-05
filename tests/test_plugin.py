@@ -751,5 +751,65 @@ class TestDoctorSnapshotShapes(unittest.TestCase):
                 self._check(rc, out, expected)
 
 
+class ImportSeats(unittest.TestCase):
+    """Seats are validated before they join the roster — malformed input reports per row."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.seats = Path(self.tmp.name) / "seats.json"
+        self.cb = hm.core()
+        self.saved = []
+        patchers = [
+            mock.patch.object(self.cb, "load_roster", return_value=[]),
+            mock.patch.object(self.cb, "save_roster", side_effect=lambda rows: self.saved.append(rows)),
+            mock.patch.object(self.cb, "load_catalog", return_value={
+                "schema": 1, "defaults": {}, "lanes": {},
+                "harness": [{"id": "claude", "kind": "claude"}, {"id": "grok", "kind": "grok"}],
+                "places": {"proj": {"cwd": "/x", "allow_harness": ["claude"]}},
+            }),
+        ]
+        for p in patchers:
+            p.start()
+            self.addCleanup(p.stop)
+        # real harness_by_id/place_for read the stubbed catalog
+        self.err = io.StringIO()
+
+    def _import(self, data):
+        if isinstance(data, str):
+            self.seats.write_text(data)
+        else:
+            self.seats.write_text(json.dumps(data))
+        with contextlib.redirect_stderr(self.err):
+            return hm.import_seats(self.seats)
+
+    def test_malformed_json_reports_instead_of_raising(self):
+        self.assertEqual(self._import("{bad"), 0)
+        self.assertIn("cannot parse seats file", self.err.getvalue())
+        self.assertEqual(self.saved, [])
+
+    def test_a_seat_missing_name_is_reported_not_a_keyerror(self):
+        self.assertEqual(self._import([{"kind": "claude", "cwd": "/x"}]), 0)
+        self.assertIn("no usable name", self.err.getvalue())
+        self.assertEqual(self.saved, [])
+
+    def test_unknown_kind_is_skipped(self):
+        self.assertEqual(self._import([{"name": "s1", "kind": "nosuch", "cwd": "/x"}]), 0)
+        self.assertIn("unknown harness", self.err.getvalue())
+        self.assertEqual(self.saved, [])
+
+    def test_place_allow_list_filters_the_seat(self):
+        self.assertEqual(self._import([{"name": "s1", "kind": "grok", "cwd": "/x/proj"}]), 0)
+        self.assertIn("does not allow", self.err.getvalue())
+        self.assertEqual(self.saved, [])
+
+    def test_a_valid_seat_joins_the_roster_once(self):
+        self.assertEqual(self._import({"seats": [{"name": "s1", "kind": "claude", "cwd": "/x/proj"}]}), 1)
+        self.assertEqual(len(self.saved), 1)
+        row = self.saved[0][0]
+        self.assertEqual((row["name"], row["kind"], row["cwd"], row["source"]),
+                         ("s1", "claude", "/x/proj", "herdr-seats"))
+
+
 if __name__ == "__main__":
     unittest.main()
