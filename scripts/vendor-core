@@ -36,8 +36,18 @@ def main(argv: list[str]) -> int:
         print("vendor-core: no __version__ in the core", file=sys.stderr)
         return 2
     version = m.group(1)
-    git = lambda *a: subprocess.run(["git", "-C", str(core), *a], capture_output=True, text=True).stdout.strip()
-    commit, dirty = git("rev-parse", "--short", "HEAD"), bool(git("status", "--porcelain", "--", "cowbell.py", "harnesses.toml"))
+    def git(*a) -> str | None:
+        r = subprocess.run(["git", "-C", str(core), *a], capture_output=True, text=True)
+        return r.stdout.strip() if r.returncode == 0 else None
+    commit = git("rev-parse", "--short", "HEAD")
+    if not commit:
+        print(f"vendor-core: cannot read the core's commit in {core}; refusing to write the pin", file=sys.stderr)
+        return 2
+    status = git("status", "--porcelain", "--", "cowbell.py", "harnesses.toml")
+    if status is None:
+        print(f"vendor-core: cannot check the core's cleanliness in {core}; refusing to write the pin", file=sys.stderr)
+        return 2
+    dirty = bool(status)
     vendor = PLUGIN / "vendor"
     vendor.mkdir(exist_ok=True)
     shutil.copy2(src, vendor / "cowbell.py")

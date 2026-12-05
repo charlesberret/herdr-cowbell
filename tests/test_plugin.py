@@ -132,8 +132,13 @@ class WhichCore(unittest.TestCase):
         self.assertIn("FAKE-CORE 99.0.0 picker", run_shim("picker", path=f"{self.base / 'new'}:/usr/bin:/bin").stdout)
 
     def test_equal_path_cowbell_wins(self):
-        fake_cowbell(self.base / "same", self.vendored)
-        self.assertIn("FAKE-CORE", run_shim("status", path=f"{self.base / 'same'}:/usr/bin:/bin").stdout)
+        # an equal-version PATH cowbell wins only when it is provably the same code —
+        # here a tree launcher whose sibling cowbell.py is the vendored file, byte for byte
+        tree = self.base / "tree"
+        exe = fake_cowbell(tree / "bin", self.vendored)
+        shutil.copy2(ROOT / "vendor" / "cowbell.py", tree / "cowbell.py")
+        self.assertIn("FAKE-CORE", run_shim("status", path=f"{tree / 'bin'}:/usr/bin:/bin").stdout)
+        self.assertEqual(hm.choose_core({"PATH": f"{tree / 'bin'}:/usr/bin:/bin"}), str(exe))
 
     def test_older_path_cowbell_loses(self):
         fake_cowbell(self.base / "old", "0.0.1")
@@ -143,20 +148,20 @@ class WhichCore(unittest.TestCase):
     def test_no_path_cowbell_runs_vendored(self):
         self.assertEqual(run_shim("--version", path="/usr/bin:/bin").stdout.strip(), f"cowbell {self.vendored}")
 
-    def test_equal_version_keeps_occupancy_commands_on_vendor(self):
-        """At equal version, identity/reconcile stay vendored; readers still follow PATH."""
-        exe = fake_cowbell(self.base / "same", self.vendored)
+    def test_equal_version_divergent_bytes_never_leaves_vendor(self):
+        """A same-version PATH core whose code differs is a divergent core —
+        every command stays vendored, readers and occupancy writers alike."""
+        fake_cowbell(self.base / "same", self.vendored)
         env = {"PATH": f"{self.base / 'same'}:/usr/bin:/bin"}
-        for cmd in ("identity", "reconcile"):
-            self.assertIsNone(hm.choose_core(env, cmd), cmd)
-        self.assertEqual(hm.choose_core(env, "status"), str(exe))
-        self.assertEqual(hm.choose_core(env, "picker"), str(exe))
+        for cmd in ("identity", "reconcile", "status", "picker", "enter"):
+            self.assertIsNone(hm.choose_core(env), cmd)
+        out = run_shim("status", path=env["PATH"])
+        self.assertNotIn("FAKE-CORE", out.stdout)
 
     def test_strictly_newer_path_takes_occupancy_commands(self):
         exe = fake_cowbell(self.base / "new", "99.0.0")
         env = {"PATH": f"{self.base / 'new'}:/usr/bin:/bin"}
-        self.assertEqual(hm.choose_core(env, "identity"), str(exe))
-        self.assertEqual(hm.choose_core(env, "status"), str(exe))
+        self.assertEqual(hm.choose_core(env), str(exe))
 
     def test_the_shim_itself_on_path_is_not_a_core(self):
         out = run_shim("--version", path=f"{SHIM.parent}:/usr/bin:/bin")

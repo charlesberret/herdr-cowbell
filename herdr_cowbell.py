@@ -15,6 +15,7 @@ always use the vendored core. Stdlib only.
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import json
 import os
 import re
@@ -77,14 +78,28 @@ def path_version(exe: str) -> tuple[int, ...] | None:
     return parse_version(out) if out.startswith("cowbell ") else None
 
 
-# Occupancy commands write roster/state — a PATH cowbell at an equal version may be a
-# divergent copy; only a strictly newer PATH build takes them.
-STRICT_PATH_CMDS = {"identity", "reconcile"}
+def core_digest(exe: str) -> str | None:
+    """sha256 of the code a PATH `cowbell` would run: a tree launcher (`bin/cowbell` execs
+    `../cowbell.py`) hashes that file; anything else hashes the executable itself."""
+    p = Path(exe).resolve()
+    target = p.parent.parent / "cowbell.py" if p.parent.name == "bin" else p
+    try:
+        return hashlib.sha256(target.read_bytes()).hexdigest()
+    except OSError:
+        return None
 
 
-def choose_core(env=None, cmd: str = "") -> str | None:
-    """The PATH cowbell to exec when it is at least as new as the vendored core — strictly
-    newer for `identity`/`reconcile` — else None."""
+def vendored_digest() -> str:
+    return hashlib.sha256((VENDOR / "cowbell.py").read_bytes()).hexdigest()
+
+
+def choose_core(env=None) -> str | None:
+    """The PATH cowbell to exec, else None — which runs the vendored core.
+
+    A newer PATH build wins every command. At an equal version the PATH copy wins
+    only when its bytes are the vendored bytes: a same-version copy that differs is
+    a divergent core, and two divergent cores must never split the commands between
+    them — both write the same roster."""
     exe = path_cowbell(env)
     if not exe:
         return None
@@ -92,7 +107,11 @@ def choose_core(env=None, cmd: str = "") -> str | None:
     if not v:
         return None
     vendored = vendored_version()
-    return exe if (v > vendored if cmd in STRICT_PATH_CMDS else v >= vendored) else None
+    if v > vendored:
+        return exe
+    if v == vendored and core_digest(exe) == vendored_digest():
+        return exe
+    return None
 
 
 def core():
@@ -493,7 +512,7 @@ def plugin_main(argv: list[str]) -> int:
 def main(argv: list[str]) -> int:
     if argv and argv[0] in PLUGIN_COMMANDS:
         return plugin_main(argv)
-    exe = choose_core(cmd=argv[0] if argv else "")
+    exe = choose_core()
     if exe:
         os.execv(exe, [exe, *argv])
     return core().main(argv)
