@@ -116,7 +116,7 @@ Configuration lives in `~/.config/cowbell/`, and what has been started is rememb
 
 ## The `cowbell` command
 
-The picker is a standalone terminal program too, useful outside herdr or over ssh. Run `cowbell` from a shell; install steps are in the [cowbell-core README](https://github.com/charlesberret/cowbell-core#install). Inside herdr it opens a tab. Elsewhere it replaces the current shell with the agent you picked. The plugin ships a pinned copy, and if the `cowbell` on your PATH is the same version or newer, the plugin runs that one instead. Upgrading the command upgrades the popup. Both read the same configuration.
+The picker is a standalone terminal program too, useful outside herdr or over ssh. Run `cowbell` from a shell; install steps are in the [cowbell-core README](https://github.com/charlesberret/cowbell-core#install). Inside herdr it opens a tab. Elsewhere it replaces the current shell with the agent you picked. The plugin ships a pinned copy, and if the `cowbell` on your PATH is a newer version — or the same version running identical code — the plugin runs that one instead. A same-version copy that differs from the pinned code is ignored, so two divergent builds never split the commands between them. Upgrading the command upgrades the popup. Both read the same configuration.
 
 ## What it does not do
 
