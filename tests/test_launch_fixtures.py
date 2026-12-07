@@ -114,7 +114,7 @@ class LaunchRouting(unittest.TestCase):
                     self.run_main_with_choice(argv, chosen)
 
     def test_adopt_routes_to_selected_or_vendored_core(self):
-        """FINDING: module docstring (herdr_cowbell.py:12-13) says plugin commands always use the vendored core; adopt is a plugin command but follows choose_core."""
+        """CONTRACT (module docstring): adopt is a core command and follows choose_core, like every command that writes the roster."""
         for chosen in ("/fake/newer/cowbell", None):
             with self.subTest(chosen=chosen):
                 stub = StubCore()
@@ -249,7 +249,7 @@ class LaunchRouting(unittest.TestCase):
         execv.assert_not_called()
 
     def test_popup_manifest_routes_picker_through_core(self):
-        """FINDING: open always runs vendored, but the popup it opens runs `cowbell picker`, which follows choose_core — one gesture can span two cores; COWBELL_CTX/COWBELL_MODE must stay compatible across versions."""
+        """CONTRACT (module docstring): open runs this module, the popup runs `cowbell picker` through choose_core; COWBELL_CTX/COWBELL_MODE are the coupling a newer core must keep reading."""
         manifest = tomllib.loads((ROOT / "herdr-plugin.toml").read_text())
         picker = next(pane for pane in manifest["panes"] if pane["id"] == "picker")
         self.assertEqual(picker["command"], ["./bin/cowbell", "picker"])

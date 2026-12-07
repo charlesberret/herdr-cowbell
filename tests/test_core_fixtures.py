@@ -1,5 +1,6 @@
 """Fixture tests for PATH core selection and current compatibility findings."""
 import hashlib
+import os
 import sys
 import tempfile
 import unittest
@@ -159,7 +160,7 @@ class ChooseCoreFindings(VendorFixture):
         self.assertEqual(hm.choose_core(env), str(exe))
 
     def test_f3_first_path_hit_hides_later_newer_core(self):
-        """FINDING (current behaviour, flagged for review, not a repair): path_cowbell returns the first PATH hit, so a newer later core is ignored."""
+        """CONTRACT (module docstring): the plugin runs the cowbell the shell would run, or the vendored core; a newer copy later on PATH is not looked for."""
         older = self.script_core(self.base / "path-older", "1.4.1")
         newer = self.script_core(self.base / "path-newer", "1.5.0")
         env = {"PATH": f"{older.parent}:{newer.parent}:/usr/bin:/bin"}
@@ -184,3 +185,29 @@ class ChooseCoreFindings(VendorFixture):
         foreign.chmod(0o755)
         env = {"PATH": f"{foreign.parent}:/usr/bin:/bin"}
         self.assertEqual(hm.path_cowbell(env), str(foreign))
+
+
+class VersionProbeLoop(unittest.TestCase):
+    """A PATH `cowbell` that leads back into a plugin shim (a wrapper script here; a second
+    checkout behaves the same) must be probed once. Unguarded, each probed shim probes PATH
+    in turn and the chain never ends; the counter caps it at 4 so a red run still returns."""
+
+    def test_version_probe_does_not_recurse_through_a_plugin_shim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            hits = base / "hits"
+            wrapper = base / "pathbin" / "cowbell"
+            wrapper.parent.mkdir()
+            wrapper.write_text(
+                "#!/bin/sh\n"
+                f'n=$(cat "{hits}" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "{hits}"\n'
+                'if [ "$n" -gt 3 ]; then echo "cowbell 0.0.1"; exit 0; fi\n'
+                f'exec "{ROOT / "bin" / "cowbell"}" "$@"\n'
+            )
+            wrapper.chmod(0o755)
+            path = f"{wrapper.parent}{os.pathsep}{os.environ.get('PATH', '')}"
+            with mock.patch.dict(os.environ, {"PATH": path}):
+                os.environ.pop(hm.PROBE_ENV, None)
+                version = hm.path_version(str(wrapper))
+            self.assertEqual(hits.read_text().strip(), "1")
+            self.assertEqual(version, hm.vendored_version())

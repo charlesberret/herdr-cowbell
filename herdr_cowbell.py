@@ -8,9 +8,20 @@
   bin/cowbell keys install|uninstall|ensure   bind / restore prefix+c; ensure reasserts a prior claim
   bin/cowbell <anything else>      the cowbell core (picker, status, new, enter, ...)
 
-Which core runs: a `cowbell` on PATH whose --version is at least the vendored one
-(vendor/cowbell.py) wins; otherwise the vendored copy. The plugin commands above
-always use the vendored core. Stdlib only.
+Which core runs (choose_core): the `cowbell` the shell would run, i.e. the first one
+on PATH that is not this shim. It wins when its --version is newer than the vendored
+core (vendor/cowbell.py), or equal with identical code; otherwise the vendored core
+runs. A newer copy later on PATH is not looked for: the plugin runs what typing
+`cowbell` runs, or the vendored core, never a third.
+
+open, stop, import-seats, keys and doctor are this module's own code over the vendored
+core's helpers. adopt and every other command are core commands and follow choose_core,
+so one choice serves every command that writes the roster.
+
+open and its popup can run different cores: open (this module) writes COWBELL_CTX
+(JSON, the CTX_KEYS below) and COWBELL_MODE=tab into the popup, and the popup runs
+`cowbell picker`, which follows choose_core. A core newer than the vendored one must
+keep reading those two variables as Ctx.from_env reads them today. Stdlib only.
 """
 from __future__ import annotations
 
@@ -43,6 +54,10 @@ CTX_KEYS = (
     "focused_pane_id", "focused_pane_cwd", "focused_pane_agent",
 )
 VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+# Set in the environment of a `cowbell --version` probe. A probed plugin shim (a second
+# checkout, or a wrapper script that execs one) answers from its vendored core instead
+# of probing PATH in turn, which would ask us back, without end.
+PROBE_ENV = "HERDR_COWBELL_VERSION_PROBE"
 
 
 # --- which core ------------------------------------------------------------------
@@ -72,7 +87,8 @@ def path_cowbell(env=None) -> str | None:
 
 def path_version(exe: str) -> tuple[int, ...] | None:
     try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10).stdout
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10,
+                             env={**os.environ, PROBE_ENV: "1"}).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     return parse_version(out) if out.startswith("cowbell ") else None
@@ -99,7 +115,12 @@ def choose_core(env=None) -> str | None:
     A newer PATH build wins every command. At an equal version the PATH copy wins
     only when its bytes are the vendored bytes: a same-version copy that differs is
     a divergent core, and two divergent cores must never split the commands between
-    them — both write the same roster."""
+    them — both write the same roster.
+
+    Inside a --version probe (PROBE_ENV set) there is no choice: the vendored core answers."""
+    env = os.environ if env is None else env
+    if env.get(PROBE_ENV):
+        return None
     exe = path_cowbell(env)
     if not exe:
         return None
