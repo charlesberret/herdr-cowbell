@@ -132,8 +132,13 @@ class WhichCore(unittest.TestCase):
         self.assertIn("FAKE-CORE 99.0.0 picker", run_shim("picker", path=f"{self.base / 'new'}:/usr/bin:/bin").stdout)
 
     def test_equal_path_cowbell_wins(self):
-        fake_cowbell(self.base / "same", self.vendored)
-        self.assertIn("FAKE-CORE", run_shim("status", path=f"{self.base / 'same'}:/usr/bin:/bin").stdout)
+        # an equal-version PATH cowbell wins only when it is provably the same code —
+        # here a tree launcher whose sibling cowbell.py is the vendored file, byte for byte
+        tree = self.base / "tree"
+        exe = fake_cowbell(tree / "bin", self.vendored)
+        shutil.copy2(ROOT / "vendor" / "cowbell.py", tree / "cowbell.py")
+        self.assertIn("FAKE-CORE", run_shim("status", path=f"{tree / 'bin'}:/usr/bin:/bin").stdout)
+        self.assertEqual(hm.choose_core({"PATH": f"{tree / 'bin'}:/usr/bin:/bin"}), str(exe))
 
     def test_older_path_cowbell_loses(self):
         fake_cowbell(self.base / "old", "0.0.1")
@@ -143,20 +148,20 @@ class WhichCore(unittest.TestCase):
     def test_no_path_cowbell_runs_vendored(self):
         self.assertEqual(run_shim("--version", path="/usr/bin:/bin").stdout.strip(), f"cowbell {self.vendored}")
 
-    def test_equal_version_keeps_occupancy_commands_on_vendor(self):
-        """At equal version, identity/reconcile stay vendored; readers still follow PATH."""
-        exe = fake_cowbell(self.base / "same", self.vendored)
+    def test_equal_version_divergent_bytes_never_leaves_vendor(self):
+        """A same-version PATH core whose code differs is a divergent core —
+        every command stays vendored, readers and occupancy writers alike."""
+        fake_cowbell(self.base / "same", self.vendored)
         env = {"PATH": f"{self.base / 'same'}:/usr/bin:/bin"}
-        for cmd in ("identity", "reconcile"):
-            self.assertIsNone(hm.choose_core(env, cmd), cmd)
-        self.assertEqual(hm.choose_core(env, "status"), str(exe))
-        self.assertEqual(hm.choose_core(env, "picker"), str(exe))
+        for cmd in ("identity", "reconcile", "status", "picker", "enter"):
+            self.assertIsNone(hm.choose_core(env), cmd)
+        out = run_shim("status", path=env["PATH"])
+        self.assertNotIn("FAKE-CORE", out.stdout)
 
     def test_strictly_newer_path_takes_occupancy_commands(self):
         exe = fake_cowbell(self.base / "new", "99.0.0")
         env = {"PATH": f"{self.base / 'new'}:/usr/bin:/bin"}
-        self.assertEqual(hm.choose_core(env, "identity"), str(exe))
-        self.assertEqual(hm.choose_core(env, "status"), str(exe))
+        self.assertEqual(hm.choose_core(env), str(exe))
 
     def test_the_shim_itself_on_path_is_not_a_core(self):
         out = run_shim("--version", path=f"{SHIM.parent}:/usr/bin:/bin")
@@ -749,6 +754,66 @@ class TestDoctorSnapshotShapes(unittest.TestCase):
                 except Exception as e:
                     self.fail(f"cmd_doctor raised {type(e).__name__}: {e}")
                 self._check(rc, out, expected)
+
+
+class ImportSeats(unittest.TestCase):
+    """Seats are validated before they join the roster — malformed input reports per row."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.seats = Path(self.tmp.name) / "seats.json"
+        self.cb = hm.core()
+        self.saved = []
+        patchers = [
+            mock.patch.object(self.cb, "load_roster", return_value=[]),
+            mock.patch.object(self.cb, "save_roster", side_effect=lambda rows: self.saved.append(rows)),
+            mock.patch.object(self.cb, "load_catalog", return_value={
+                "schema": 1, "defaults": {}, "lanes": {},
+                "harness": [{"id": "claude", "kind": "claude"}, {"id": "grok", "kind": "grok"}],
+                "places": {"proj": {"cwd": "/x", "allow_harness": ["claude"]}},
+            }),
+        ]
+        for p in patchers:
+            p.start()
+            self.addCleanup(p.stop)
+        # real harness_by_id/place_for read the stubbed catalog
+        self.err = io.StringIO()
+
+    def _import(self, data):
+        if isinstance(data, str):
+            self.seats.write_text(data)
+        else:
+            self.seats.write_text(json.dumps(data))
+        with contextlib.redirect_stderr(self.err):
+            return hm.import_seats(self.seats)
+
+    def test_malformed_json_reports_instead_of_raising(self):
+        self.assertEqual(self._import("{bad"), 0)
+        self.assertIn("cannot parse seats file", self.err.getvalue())
+        self.assertEqual(self.saved, [])
+
+    def test_a_seat_missing_name_is_reported_not_a_keyerror(self):
+        self.assertEqual(self._import([{"kind": "claude", "cwd": "/x"}]), 0)
+        self.assertIn("no usable name", self.err.getvalue())
+        self.assertEqual(self.saved, [])
+
+    def test_unknown_kind_is_skipped(self):
+        self.assertEqual(self._import([{"name": "s1", "kind": "nosuch", "cwd": "/x"}]), 0)
+        self.assertIn("unknown harness", self.err.getvalue())
+        self.assertEqual(self.saved, [])
+
+    def test_place_allow_list_filters_the_seat(self):
+        self.assertEqual(self._import([{"name": "s1", "kind": "grok", "cwd": "/x/proj"}]), 0)
+        self.assertIn("does not allow", self.err.getvalue())
+        self.assertEqual(self.saved, [])
+
+    def test_a_valid_seat_joins_the_roster_once(self):
+        self.assertEqual(self._import({"seats": [{"name": "s1", "kind": "claude", "cwd": "/x/proj"}]}), 1)
+        self.assertEqual(len(self.saved), 1)
+        row = self.saved[0][0]
+        self.assertEqual((row["name"], row["kind"], row["cwd"], row["source"]),
+                         ("s1", "claude", "/x/proj", "herdr-seats"))
 
 
 if __name__ == "__main__":
