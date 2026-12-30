@@ -3,6 +3,7 @@
 Core behaviour is tested in the cowbell tree; these tests only cover what this plugin adds.
 The vendored herdr raise is pinned here: a place with unix_user must pane-run agent-run.
 """
+import atexit
 import contextlib
 import io
 import json
@@ -24,6 +25,12 @@ import herdr_cowbell as hm  # noqa: E402
 
 SHIM = ROOT / "bin" / "cowbell"
 
+# The shim tests pin PATH to /usr/bin:/bin, where python3 may be older than 3.11.
+# Put the interpreter running these tests first, alone in its own directory.
+_PY_DIR = tempfile.mkdtemp(prefix="herdr-cowbell-py-")
+os.symlink(sys.executable, os.path.join(_PY_DIR, "python3"))
+atexit.register(shutil.rmtree, _PY_DIR, True)
+
 
 def fake_cowbell(directory: Path, version: str) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
@@ -35,7 +42,7 @@ def fake_cowbell(directory: Path, version: str) -> Path:
 
 def run_shim(*args, path: str, shim: Path = SHIM, env_extra=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "COWBELL_"))}
-    env.update({"PATH": path, **(env_extra or {})})
+    env.update({"PATH": f"{_PY_DIR}:{path}", **(env_extra or {})})
     return subprocess.run([str(shim), *args], capture_output=True, text=True, env=env, timeout=60)
 
 
@@ -125,8 +132,13 @@ class WhichCore(unittest.TestCase):
         self.assertIn("FAKE-CORE 99.0.0 picker", run_shim("picker", path=f"{self.base / 'new'}:/usr/bin:/bin").stdout)
 
     def test_equal_path_cowbell_wins(self):
-        fake_cowbell(self.base / "same", self.vendored)
-        self.assertIn("FAKE-CORE", run_shim("status", path=f"{self.base / 'same'}:/usr/bin:/bin").stdout)
+        # an equal-version PATH cowbell wins only when it is provably the same code —
+        # here a tree launcher whose sibling cowbell.py is the vendored file, byte for byte
+        tree = self.base / "tree"
+        exe = fake_cowbell(tree / "bin", self.vendored)
+        shutil.copy2(ROOT / "vendor" / "cowbell.py", tree / "cowbell.py")
+        self.assertIn("FAKE-CORE", run_shim("status", path=f"{tree / 'bin'}:/usr/bin:/bin").stdout)
+        self.assertEqual(hm.choose_core({"PATH": f"{tree / 'bin'}:/usr/bin:/bin"}), str(exe))
 
     def test_older_path_cowbell_loses(self):
         fake_cowbell(self.base / "old", "0.0.1")
@@ -136,20 +148,20 @@ class WhichCore(unittest.TestCase):
     def test_no_path_cowbell_runs_vendored(self):
         self.assertEqual(run_shim("--version", path="/usr/bin:/bin").stdout.strip(), f"cowbell {self.vendored}")
 
-    def test_equal_version_keeps_occupancy_commands_on_vendor(self):
-        """LAB-1218: at equal version, identity/reconcile stay vendored; readers still follow PATH."""
-        exe = fake_cowbell(self.base / "same", self.vendored)
+    def test_equal_version_divergent_bytes_never_leaves_vendor(self):
+        """A same-version PATH core whose code differs is a divergent core —
+        every command stays vendored, readers and occupancy writers alike."""
+        fake_cowbell(self.base / "same", self.vendored)
         env = {"PATH": f"{self.base / 'same'}:/usr/bin:/bin"}
-        for cmd in ("identity", "reconcile"):
-            self.assertIsNone(hm.choose_core(env, cmd), cmd)
-        self.assertEqual(hm.choose_core(env, "status"), str(exe))
-        self.assertEqual(hm.choose_core(env, "picker"), str(exe))
+        for cmd in ("identity", "reconcile", "status", "picker", "enter"):
+            self.assertIsNone(hm.choose_core(env), cmd)
+        out = run_shim("status", path=env["PATH"])
+        self.assertNotIn("FAKE-CORE", out.stdout)
 
     def test_strictly_newer_path_takes_occupancy_commands(self):
         exe = fake_cowbell(self.base / "new", "99.0.0")
         env = {"PATH": f"{self.base / 'new'}:/usr/bin:/bin"}
-        self.assertEqual(hm.choose_core(env, "identity"), str(exe))
-        self.assertEqual(hm.choose_core(env, "status"), str(exe))
+        self.assertEqual(hm.choose_core(env), str(exe))
 
     def test_the_shim_itself_on_path_is_not_a_core(self):
         out = run_shim("--version", path=f"{SHIM.parent}:/usr/bin:/bin")
@@ -190,7 +202,7 @@ class FreshCheckout(unittest.TestCase):
             self.assertTrue((base / "cfg" / "harnesses.toml").exists())   # seeded from the vendored seed
 
 
-CHARLES_CONFIG = """onboarding = false
+BASE_CONFIG = """onboarding = false
 
 [ui]
 status_indicators = "symbols"
@@ -209,7 +221,7 @@ description = "enter a seat"
 
 class Keys(unittest.TestCase):
     def test_install_places_keys_table_before_array_and_is_idempotent(self):
-        once = hm.keys_install_text(CHARLES_CONFIG)
+        once = hm.keys_install_text(BASE_CONFIG)
         self.assertEqual(once, hm.keys_install_text(once))
         keys_at = once.index("[keys]")
         self.assertLess(keys_at, once.index("[[keys.command]]"))         # TOML: table before array-of-tables
@@ -222,7 +234,7 @@ class Keys(unittest.TestCase):
         self.assertEqual([c["command"] for c in parsed["keys"]["command"]], ["herdr-seats.picker", "herdr-cowbell.open"])
 
     def test_uninstall_restores_original(self):
-        self.assertEqual(hm.keys_uninstall_text(hm.keys_install_text(CHARLES_CONFIG)).strip(), CHARLES_CONFIG.strip())
+        self.assertEqual(hm.keys_uninstall_text(hm.keys_install_text(BASE_CONFIG)).strip(), BASE_CONFIG.strip())
 
     def test_existing_new_tab_is_saved_and_restored(self):
         cfg = "[keys]\nnew_tab = \"prefix+t\"\nsplit = \"prefix+v\"\n"
@@ -291,7 +303,7 @@ class Keys(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
         cfg = base / "config.toml"
-        cfg.write_text(CHARLES_CONFIG, encoding="utf-8")
+        cfg.write_text(BASE_CONFIG, encoding="utf-8")
         claim = base / "prefix-c.claimed"
         hm.cmd_keys("install", cfg, claim=claim)
         hm.cmd_keys("uninstall", cfg, claim=claim)
@@ -462,7 +474,7 @@ class VendoredUnixConfine(unittest.TestCase):
 
 
 class Doctor(unittest.TestCase):
-    """LAB-1376: the manifest's declared surface is checked against the live schema."""
+    """The manifest's declared surface is checked against the live schema."""
 
     @staticmethod
     def _run(argv, **_):
@@ -640,6 +652,168 @@ class Doctor(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("nothing is live to stamp", self._line(out, "identity.stamp"))
         self.assertNotIn("FAIL", out)
+
+
+
+class TestDoctorSnapshotShapes(unittest.TestCase):
+    """Every snapshot shape is either unreadable (exit 1) or an empty herd (exit 0); none raise."""
+
+    UNREAD = "FAIL  startup identity.stamp: herdr api snapshot could not be read"
+    EMPTY = "pass  startup identity.stamp: no agents, nothing is live to stamp"
+    GLYPH = {"display_agent": "\U000f4036"}
+    NON_DICTS = [("string", "x"), ("number", 3), ("float", 1.5), ("true", True),
+                 ("false", False), ("null", None), ("list", [])]
+
+    SHAPES = [
+        ("top-level list", [], UNREAD),
+        ("top-level string", "x", UNREAD),
+        ("top-level number", 3, UNREAD),
+        ("top-level bool", True, UNREAD),
+        ("empty object", {}, EMPTY),
+        ("result empty list", {"result": []}, UNREAD),
+        ("result false", {"result": False}, UNREAD),
+        ("result null", {"result": None}, UNREAD),
+        ("result truthy list", {"result": ["a"]}, UNREAD),
+        ("result string", {"result": "x"}, UNREAD),
+        ("result number", {"result": 3}, UNREAD),
+        ("result missing snapshot key", {"result": {}}, EMPTY),
+        ("snapshot list", {"result": {"snapshot": []}}, UNREAD),
+        ("snapshot null", {"result": {"snapshot": None}}, UNREAD),
+        ("snapshot string", {"result": {"snapshot": "x"}}, UNREAD),
+        ("snapshot missing agents key", {"result": {"snapshot": {}}}, EMPTY),
+        ("agents empty list", {"result": {"snapshot": {"agents": []}}}, EMPTY),
+        ("agents null", {"result": {"snapshot": {"agents": None}}}, UNREAD),
+        ("agents false", {"result": {"snapshot": {"agents": False}}}, UNREAD),
+        ("agents string", {"result": {"snapshot": {"agents": "x"}}}, UNREAD),
+        ("agents number", {"result": {"snapshot": {"agents": 3}}}, UNREAD),
+        ("agents true", {"result": {"snapshot": {"agents": True}}}, UNREAD),
+        ("agents object", {"result": {"snapshot": {"agents": {"a": 1}}}}, UNREAD),
+        ("agents of non-objects", {"result": {"snapshot": {"agents": ["x", 3, None]}}}, UNREAD),
+    ]
+    for _kind, _bad in NON_DICTS:
+        SHAPES.append((f"agents entry {_kind} after a stamped glyph",
+                       {"result": {"snapshot": {"agents": [GLYPH, _bad]}}}, UNREAD))
+        SHAPES.append((f"agents entry {_kind} before a stamped glyph",
+                       {"result": {"snapshot": {"agents": [_bad, GLYPH]}}}, UNREAD))
+    del _kind, _bad
+
+    RAW_ONLY = [
+        ("raw null", "null", UNREAD),
+        ("raw not json", "not json", UNREAD),
+        ("raw blank", "  \n", UNREAD),
+    ]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.claim_path = Path(self.tmp.name) / "existing-claim"
+        self.claim_path.write_text("")
+
+    def _doctor(self, snapshot=None, raw=None):
+        def run(argv, **_):
+            if argv == ["herdr", "status"]:
+                return subprocess.CompletedProcess(argv, 0, "server:\n  status: running\n  version: 0.9.1\n", "")
+            if argv == ["herdr", "api", "snapshot"] and raw is not None:
+                return subprocess.CompletedProcess(argv, 0, raw, "")
+            raise AssertionError(f"unexpected run {argv}")
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), \
+             mock.patch.object(hm, "keys_claim_path", return_value=self.claim_path), \
+             mock.patch.dict(os.environ, {"COWBELL_CONFIG_DIR": str(Path(self.tmp.name) / "cowbell")}), \
+             mock.patch.object(hm, "write_keys_claim", side_effect=AssertionError("doctor wrote the claim")), \
+             mock.patch.object(hm, "cmd_keys", side_effect=AssertionError("doctor ran keys")), \
+             mock.patch.object(hm, "_reload_config_after_ensure", side_effect=AssertionError("doctor reloaded")):
+            rc = hm.cmd_doctor(run=run, schema_doc=Doctor._schema(), snapshot=snapshot)
+        return rc, buf.getvalue()
+
+    def _check(self, rc, out, expected):
+        lines = [ln for ln in out.splitlines() if "identity.stamp" in ln]
+        self.assertEqual(lines, [expected], out)
+        if expected == self.UNREAD:
+            self.assertEqual(rc, 1, out)
+        else:
+            self.assertEqual(rc, 0, out)
+            self.assertNotIn("FAIL", out)
+
+    def test_snapshot_param_shapes(self):
+        for name, shape, expected in self.SHAPES:
+            with self.subTest(name, shape=shape):
+                try:
+                    rc, out = self._doctor(snapshot=shape)
+                except Exception as e:
+                    self.fail(f"cmd_doctor raised {type(e).__name__}: {e}")
+                self._check(rc, out, expected)
+
+    def test_raw_json_shapes_through_run(self):
+        raws = [(name, json.dumps(shape), expected) for name, shape, expected in self.SHAPES]
+        for name, raw, expected in raws + self.RAW_ONLY:
+            with self.subTest(name, raw=raw):
+                try:
+                    rc, out = self._doctor(snapshot=None, raw=raw)
+                except Exception as e:
+                    self.fail(f"cmd_doctor raised {type(e).__name__}: {e}")
+                self._check(rc, out, expected)
+
+
+class ImportSeats(unittest.TestCase):
+    """Seats are validated before they join the roster — malformed input reports per row."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.seats = Path(self.tmp.name) / "seats.json"
+        self.cb = hm.core()
+        self.saved = []
+        patchers = [
+            mock.patch.object(self.cb, "load_roster", return_value=[]),
+            mock.patch.object(self.cb, "save_roster", side_effect=lambda rows: self.saved.append(rows)),
+            mock.patch.object(self.cb, "load_catalog", return_value={
+                "schema": 1, "defaults": {}, "lanes": {},
+                "harness": [{"id": "claude", "kind": "claude"}, {"id": "grok", "kind": "grok"}],
+                "places": {"proj": {"cwd": "/x", "allow_harness": ["claude"]}},
+            }),
+        ]
+        for p in patchers:
+            p.start()
+            self.addCleanup(p.stop)
+        # real harness_by_id/place_for read the stubbed catalog
+        self.err = io.StringIO()
+
+    def _import(self, data):
+        if isinstance(data, str):
+            self.seats.write_text(data)
+        else:
+            self.seats.write_text(json.dumps(data))
+        with contextlib.redirect_stderr(self.err):
+            return hm.import_seats(self.seats)
+
+    def test_malformed_json_reports_instead_of_raising(self):
+        self.assertEqual(self._import("{bad"), 0)
+        self.assertIn("cannot parse seats file", self.err.getvalue())
+        self.assertEqual(self.saved, [])
+
+    def test_a_seat_missing_name_is_reported_not_a_keyerror(self):
+        self.assertEqual(self._import([{"kind": "claude", "cwd": "/x"}]), 0)
+        self.assertIn("no usable name", self.err.getvalue())
+        self.assertEqual(self.saved, [])
+
+    def test_unknown_kind_is_skipped(self):
+        self.assertEqual(self._import([{"name": "s1", "kind": "nosuch", "cwd": "/x"}]), 0)
+        self.assertIn("unknown harness", self.err.getvalue())
+        self.assertEqual(self.saved, [])
+
+    def test_place_allow_list_filters_the_seat(self):
+        self.assertEqual(self._import([{"name": "s1", "kind": "grok", "cwd": "/x/proj"}]), 0)
+        self.assertIn("does not allow", self.err.getvalue())
+        self.assertEqual(self.saved, [])
+
+    def test_a_valid_seat_joins_the_roster_once(self):
+        self.assertEqual(self._import({"seats": [{"name": "s1", "kind": "claude", "cwd": "/x/proj"}]}), 1)
+        self.assertEqual(len(self.saved), 1)
+        row = self.saved[0][0]
+        self.assertEqual((row["name"], row["kind"], row["cwd"], row["source"]),
+                         ("s1", "claude", "/x/proj", "herdr-seats"))
 
 
 if __name__ == "__main__":

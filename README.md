@@ -54,6 +54,8 @@ The popup shows every coding agent already working in this directory, every one 
   ⏎ open   n new   + add   a adopt   o shape   r rename   esc close
 ```
 
+The `adopt` action pulls the focused agent pane into this workspace's roster.
+
 `o` on a row opens its **launch sheet** (shown at the popup's width, with model, effort and permissions changed):
 
 ```
@@ -114,7 +116,7 @@ Configuration lives in `~/.config/cowbell/`, and what has been started is rememb
 
 ## The `cowbell` command
 
-The picker is a standalone terminal program too, useful outside herdr or over ssh. Run `cowbell` from a shell; install steps are in the [cowbell-core README](https://github.com/charlesberret/cowbell-core#install). Inside herdr it opens a tab. Elsewhere it replaces the current shell with the agent you picked. The plugin ships a pinned copy, and if the `cowbell` on your PATH is the same version or newer, the plugin runs that one instead. Upgrading the command upgrades the popup. Both read the same configuration.
+The picker is a standalone terminal program too, useful outside herdr or over ssh. Run `cowbell` from a shell; install steps are in the [cowbell-core README](https://github.com/charlesberret/cowbell-core#install). Inside herdr it opens a tab. Elsewhere it replaces the current shell with the agent you picked. The plugin ships a pinned copy, and if the `cowbell` on your PATH is a newer version — or the same version running identical code — the plugin runs that one instead. A same-version copy that differs from the pinned code is ignored, so two divergent builds never split the commands between them. Upgrading the command upgrades the popup. Both read the same configuration.
 
 ## What it does not do
 
@@ -124,7 +126,7 @@ The picker is a standalone terminal program too, useful outside herdr or over ss
 
 ## Troubleshooting
 
-`cowbell doctor` checks the running herdr answers everything `herdr-plugin.toml` declares: the server version is at least `min_herdr_version`, the `pane.agent_detected`, `pane.exited`, and `pane.agent_status_changed` events and `popup` placement exist in the server's API schema, the plugin context env keys are populated, and the startup hooks have run. Each line prints `pass` or `FAIL` and the command exits non-zero on any miss — a FAIL names the element this herdr does not answer, which means an upgrade is needed or the server predates that surface.
+`cowbell doctor` checks the running herdr answers everything `herdr-plugin.toml` declares: the server version is at least `min_herdr_version`, the `pane.agent_detected`, `pane.exited`, and `pane.agent_status_changed` events and `popup` placement exist in the server's API schema, the plugin context env keys are populated, and the startup hooks have run. Each line prints `pass` or `FAIL`, and the command exits non-zero on any miss. A FAIL names the element that did not answer. On the version, event, or placement lines, that means this herdr predates the surface and needs an upgrade. The startup lines are covered below.
 
 Two startup lines pass on a fresh install. If the `install-keys` action was never run there is no claim file, so the keys line passes and says `ensure` leaves prefix+c alone. If no agent is running, the identity line passes and says nothing is live to stamp. With a live agent, the identity line fails unless some agent carries a stamped glyph. A snapshot that cannot be read fails that line. It is not treated as an empty herd.
 
