@@ -31,9 +31,19 @@ class VendorCoreVersionGuard(unittest.TestCase):
         self.core = base / "core"
         self.core.mkdir()
         (self.core / "harnesses.toml").write_text("")
+        self.git("init", "-q")
+
+    def git(self, *args):
+        # vendor-core records the core's commit, so the fake core is a real repo.
+        # No hooks, signing or identity from this machine's git config.
+        subprocess.run(["git", "-C", str(self.core), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                        "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                       check=True, capture_output=True, text=True, timeout=30)
 
     def vendor(self, version):
         (self.core / "cowbell.py").write_text(f'__version__ = "{version}"\n')
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", version)
         return subprocess.run([sys.executable, str(self.script), str(self.core)],
                               capture_output=True, text=True, timeout=30)
 
