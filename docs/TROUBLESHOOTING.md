@@ -68,7 +68,7 @@ Messages and failure states taken from this plugin’s own code paths (`bin/cowb
 
 ### `FAIL server version unreachable >= …` (and other `FAIL` lines from `cowbell doctor`)
 
-**Cause.** `cowbell doctor` compares the live server to `herdr-plugin.toml` (`herdr_cowbell.py`, `cmd_doctor`): minimum version, declared events, popup placement, context env keys in the API schema, startup hooks, claim file, and identity stamp on a live agent.
+**Cause.** `cowbell doctor` compares the live server to `herdr-plugin.toml` (`herdr_cowbell.py`, `cmd_doctor`): minimum version, declared events, popup placement, context env keys in the API schema, declared startup hooks, and a stamped name on a live agent. With no `prefix-c.claimed` file or no running agent, those two lines pass and say so.
 
 **Fix.** Upgrade herdr to at least `min_herdr_version` (currently declared in `herdr-plugin.toml`). Each `FAIL` line names the missing piece. The command exits non-zero until every check passes.
 
@@ -130,11 +130,17 @@ Messages and failure states taken from this plugin’s own code paths (`bin/cowb
 
 **Fix.** No action required if you still want `prefix+c` on cowbell. Run `uninstall-keys` if you meant to release the claim.
 
-### `FAIL startup keys.ensure answered (claim file)` (`cowbell doctor`)
+### `FAIL  startup identity.stamp: herdr api snapshot could not be read` (`cowbell doctor`)
 
-**Cause.** Doctor expects `prefix-c.claimed` under your cowbell config dir after `install-keys` (`herdr_cowbell.py`, `cmd_doctor`). Missing claim means keys were never installed or the file was removed.
+**Cause.** `herdr api snapshot` failed, timed out, or did not return the expected JSON (`herdr_cowbell.py`, `cmd_doctor`).
 
-**Fix.** Run `install-keys` if you want the binding, or ignore this line if you open the picker only via `herdr plugin action invoke herdr-cowbell.open`.
+**Fix.** Check that the server is running, then run `herdr api snapshot` yourself to see the error.
+
+### `FAIL  startup identity.stamp answered (a stamped glyph is live)` (`cowbell doctor`)
+
+**Cause.** Agents are running, but none of them has a cowbell name and mark in herdr (`herdr_cowbell.py`, `cmd_doctor`).
+
+**Fix.** Run `bin/cowbell identity stamp` from the plugin directory, then run `cowbell doctor` again.
 
 ### `cowbell: stop needs a running Herdr server`
 

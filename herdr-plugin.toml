@@ -1,6 +1,6 @@
 id = "herdr-cowbell"
 name = "cowbell"
-version = "0.3.2"
+version = "0.3.3"
 min_herdr_version = "0.9.0"
 description = "Launch or re-launch a coding agent in this directory with the model, effort, permissions and tools you choose, and see the exact command before it runs. Opens a popup; the agent lands in a herdr tab. Same picker as the cowbell command."
 platforms = ["linux", "macos"]
@@ -42,7 +42,7 @@ command = ["./bin/cowbell", "font", "install"]
 
 # One-shot: if the user has claimed prefix+c, put the binding back when a herdr
 # upgrade rewrites config.toml. Does not steal the key until install-keys has run.
-# No panes, no report-metadata, no clocks (LAB-297).
+# No panes, no report-metadata, no clocks.
 [[startup]]
 command = ["./bin/cowbell", "keys", "ensure"]
 
