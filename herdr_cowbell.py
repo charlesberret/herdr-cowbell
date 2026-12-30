@@ -8,13 +8,25 @@
   bin/cowbell keys install|uninstall|ensure   bind / restore prefix+c; ensure reasserts a prior claim
   bin/cowbell <anything else>      the cowbell core (picker, status, new, enter, ...)
 
-Which core runs: a `cowbell` on PATH whose --version is at least the vendored one
-(vendor/cowbell.py) wins; otherwise the vendored copy. The plugin commands above
-always use the vendored core. Stdlib only.
+Which core runs (choose_core): the `cowbell` the shell would run, i.e. the first one
+on PATH that is not this shim. It wins when its --version is newer than the vendored
+core (vendor/cowbell.py), or equal with identical code; otherwise the vendored core
+runs. A newer copy later on PATH is not looked for: the plugin runs what typing
+`cowbell` runs, or the vendored core, never a third.
+
+open, stop, import-seats, keys and doctor are this module's own code over the vendored
+core's helpers. adopt and every other command are core commands and follow choose_core,
+so one choice serves every command that writes the roster.
+
+open and its popup can run different cores: open (this module) writes COWBELL_CTX
+(JSON, the CTX_KEYS below) and COWBELL_MODE=tab into the popup, and the popup runs
+`cowbell picker`, which follows choose_core. A core newer than the vendored one must
+keep reading those two variables as Ctx.from_env reads them today. Stdlib only.
 """
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import json
 import os
 import re
@@ -42,6 +54,10 @@ CTX_KEYS = (
     "focused_pane_id", "focused_pane_cwd", "focused_pane_agent",
 )
 VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+# Set in the environment of a `cowbell --version` probe. A probed plugin shim (a second
+# checkout, or a wrapper script that execs one) answers from its vendored core instead
+# of probing PATH in turn, which would ask us back, without end.
+PROBE_ENV = "HERDR_COWBELL_VERSION_PROBE"
 
 
 # --- which core ------------------------------------------------------------------
@@ -71,20 +87,40 @@ def path_cowbell(env=None) -> str | None:
 
 def path_version(exe: str) -> tuple[int, ...] | None:
     try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10).stdout
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10,
+                             env={**os.environ, PROBE_ENV: "1"}).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     return parse_version(out) if out.startswith("cowbell ") else None
 
 
-# Occupancy commands write roster/state — a PATH cowbell at an equal version may be a
-# divergent copy; only a strictly newer PATH build takes them.
-STRICT_PATH_CMDS = {"identity", "reconcile"}
+def core_digest(exe: str) -> str | None:
+    """sha256 of the code a PATH `cowbell` would run: a tree launcher (`bin/cowbell` execs
+    `../cowbell.py`) hashes that file; anything else hashes the executable itself."""
+    p = Path(exe).resolve()
+    target = p.parent.parent / "cowbell.py" if p.parent.name == "bin" else p
+    try:
+        return hashlib.sha256(target.read_bytes()).hexdigest()
+    except OSError:
+        return None
 
 
-def choose_core(env=None, cmd: str = "") -> str | None:
-    """The PATH cowbell to exec when it is at least as new as the vendored core — strictly
-    newer for `identity`/`reconcile` — else None."""
+def vendored_digest() -> str:
+    return hashlib.sha256((VENDOR / "cowbell.py").read_bytes()).hexdigest()
+
+
+def choose_core(env=None) -> str | None:
+    """The PATH cowbell to exec, else None — which runs the vendored core.
+
+    A newer PATH build wins every command. At an equal version the PATH copy wins
+    only when its bytes are the vendored bytes: a same-version copy that differs is
+    a divergent core, and two divergent cores must never split the commands between
+    them — both write the same roster.
+
+    Inside a --version probe (PROBE_ENV set) there is no choice: the vendored core answers."""
+    env = os.environ if env is None else env
+    if env.get(PROBE_ENV):
+        return None
     exe = path_cowbell(env)
     if not exe:
         return None
@@ -92,7 +128,11 @@ def choose_core(env=None, cmd: str = "") -> str | None:
     if not v:
         return None
     vendored = vendored_version()
-    return exe if (v > vendored if cmd in STRICT_PATH_CMDS else v >= vendored) else None
+    if v > vendored:
+        return exe
+    if v == vendored and core_digest(exe) == vendored_digest():
+        return exe
+    return None
 
 
 def core():
@@ -172,23 +212,59 @@ def import_seats(seats_path: Path = SEATS_JSON) -> int:
     cb = core()
     if not seats_path.exists():
         return 0
-    data = json.loads(seats_path.read_text())
+    try:
+        data = json.loads(seats_path.read_text())
+    except (json.JSONDecodeError, OSError) as e:
+        print(f"cowbell: cannot parse seats file {seats_path}: {e}", file=sys.stderr)
+        return 0
     seats = data.get("seats", data) if isinstance(data, dict) else data
+    if not isinstance(seats, list):
+        print(f"cowbell: seats file {seats_path} holds no seat list", file=sys.stderr)
+        return 0
+    try:
+        cat = cb.load_catalog()
+    except SystemExit:
+        cat = None  # no catalog yet — the kind checks have nothing to check against
     rows = cb.load_roster()
     names = {r["name"] for r in rows}
-    added = 0
-    for s in seats:
-        if s.get("name") in names:
+    added = skipped = 0
+    for i, s in enumerate(seats):
+        if not isinstance(s, dict):
+            print(f"cowbell: seat #{i + 1} is not an object; skipped", file=sys.stderr)
+            skipped += 1
             continue
-        kind = s.get("kind") or ""
+        name = s.get("name")
+        if not isinstance(name, str) or not cb.NAME_RE.match(name):
+            print(f"cowbell: seat #{i + 1} has no usable name; skipped", file=sys.stderr)
+            skipped += 1
+            continue
+        if name in names:
+            continue
+        kind = str(s.get("kind") or "")
+        if not kind or (cat is not None and not cb.harness_by_id(cat, kind)):
+            print(f"cowbell: seat {name!r} names unknown harness {kind!r}; skipped", file=sys.stderr)
+            skipped += 1
+            continue
+        cwd = s.get("cwd") if isinstance(s.get("cwd"), str) else ""
+        place = cb.place_for(cat, cwd) if cat is not None and cwd else None
+        allow = (place or {}).get("allow_harness")
+        if allow is not None and kind not in allow:
+            print(f"cowbell: seat {name!r} uses harness {kind!r}, which its place does not allow; skipped",
+                  file=sys.stderr)
+            skipped += 1
+            continue
+        label = s.get("label") if isinstance(s.get("label"), str) and s.get("label") else name
         rows.append({
-            "name": s["name"], "cwd": s.get("cwd", ""), "harness": kind, "kind": kind,
-            "model": "", "lane": "", "session_id": s.get("session_id", ""),
-            "pane_id": s.get("pane_id"), "workspace_id": s.get("workspace_id"),
-            "label": s.get("label", s["name"]), "created": cb.now(), "source": "herdr-seats",
+            "name": name, "cwd": cwd, "harness": kind, "kind": kind,
+            "model": "", "lane": "",
+            "session_id": s.get("session_id") if isinstance(s.get("session_id"), str) else "",
+            "pane_id": s.get("pane_id") if isinstance(s.get("pane_id"), str) else None,
+            "workspace_id": s.get("workspace_id") if isinstance(s.get("workspace_id"), str) else None,
+            "label": label, "created": cb.now(), "source": "herdr-seats",
         })
-        names.add(s["name"]); added += 1
-    cb.save_roster(rows)
+        names.add(name); added += 1
+    if added:
+        cb.save_roster(rows)
     return added
 
 
@@ -457,7 +533,7 @@ def plugin_main(argv: list[str]) -> int:
 def main(argv: list[str]) -> int:
     if argv and argv[0] in PLUGIN_COMMANDS:
         return plugin_main(argv)
-    exe = choose_core(cmd=argv[0] if argv else "")
+    exe = choose_core()
     if exe:
         os.execv(exe, [exe, *argv])
     return core().main(argv)

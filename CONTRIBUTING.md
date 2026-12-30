@@ -12,6 +12,13 @@ Version `0.3.3` was set by hand on 2026-11-13, because cowbell-core was still 0.
 
 The commit recorded in `vendor/VENDORED.json` stays `06a5f3e`, and its `dirty` field stays `false`.
 
+`__version__` bumps whenever core behavior changes — the version number is the
+dispatch key. A PATH `cowbell` wins over the vendored core only when it is
+strictly newer, or at the same version and byte-identical to `vendor/cowbell.py`;
+a same-version copy that differs is treated as divergent and never runs, so two
+cores can never split the commands between them. `scripts/vendor-core` refuses
+to write the pin when it cannot read the core's commit or cleanliness.
+
 Run `scripts/vendor-core` only from a cowbell-core checkout whose `__version__` is at least `0.3.3`. Do not hand-edit `vendor/`.
 
 ## Doctor
