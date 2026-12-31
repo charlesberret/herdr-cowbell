@@ -74,7 +74,12 @@ class HouseClean(unittest.TestCase):
     """No tracked file names a house tracker id, a personal path, or a house machine."""
 
     SKIP_PARTS = {".git"}
-    SKIP_FILES = {"LICENSE"}
+    # The scanner has to spell out what it looks for, and its fixture has to trip it.
+    SKIP_FILES = {
+        "LICENSE",
+        "scripts/public-surface-scan.sh",
+        "tests/fixtures/public-surface/dirty/leak.txt",
+    }
     BANNED = {
         "tracker id": re.compile(r"\b(?:" + "|".join(("LA" "B", "SY" "S", "OF" "C", "DS" "K")) + r")-[0-9]+"),
         "personal path": re.compile(re.escape("/" "Users/")),

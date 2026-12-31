@@ -16,7 +16,7 @@ export const OWNER_LABEL = "cowbell.popup";
 // The popup's size, as shares of the window (the herdr TUI plugin uses 64% x 56%).
 export const SIZE = { width: 0.64, height: 0.56 };
 
-// "eco/sp12" -> "sp12"; "sp12" -> "sp12".
+// "host/sp12" -> "sp12"; "sp12" -> "sp12".
 export function localId(id) {
   if (typeof id !== "string") return null;
   const i = id.lastIndexOf("/");
