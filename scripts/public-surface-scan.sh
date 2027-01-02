@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Fail on house-local paths, hostnames, tokens, and internal vocabulary in the
-# public tree. Copied from cowbell-core QA-C1 (LAB-623); do not depend across repos.
+# public tree. Copied from cowbell-core; do not depend across repos.
 set -eu
 
 REPO=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
