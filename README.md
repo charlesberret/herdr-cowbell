@@ -151,7 +151,7 @@ The picker is a standalone terminal program too, useful outside herdr or over ss
 
 ## Troubleshooting
 
-See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for install, open, adopt, keys, and reload failures traced from the plugin source.
+[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) lists error messages with their causes and fixes, and shows how to run `cowbell doctor` when `cowbell` is not on your PATH.
 
 `cowbell doctor` checks the running herdr answers everything `herdr-plugin.toml` declares: the server version is at least `min_herdr_version`, the `pane.agent_detected`, `pane.exited`, and `pane.agent_status_changed` events and `popup` placement exist in the server's API schema, the plugin context env keys are populated, and the startup hooks have run. Each line prints `pass` or `FAIL`, and the command exits non-zero on any miss. A FAIL names the element that did not answer. On the version, event, or placement lines, that means this herdr predates the surface and needs an upgrade. The startup lines are covered below.
 
